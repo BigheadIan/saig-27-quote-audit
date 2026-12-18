@@ -1,0 +1,77 @@
+{
+ "checks": [
+  {
+   "name": "未登录只显示登录页；密码错误有提示",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "报价主管登录：报价单列表（含两份模拟报价）",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "打开历史版本到编辑器，修改后保存为第 2 版，旧版保留",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "历史版本可再次导出 Excel",
+   "passed": true,
+   "detail": "quote27-报价核对.xlsx"
+  },
+  {
+   "name": "面积测算：入口 12×8 米 → 地毯 4×25.2 米、导视牌 2 件等，计入服务费与运输费",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "name": "测算结果打开为报价并另存为新报价",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "物料库：修改导视牌单价并记录原因，变更记录可查",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "AI 检索：只保留一年内且有来源的参考，人工采纳后才改单价",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "公司参数：服务费率改 10% 保存为新版本，历史显示改动",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "报价编辑“套用最新物料库与公司参数”按新单价和 10% 服务费重算",
+   "passed": true,
+   "detail": "已按物料库和公司参数第 2 版重算：物料小计 2607.2 元，安装搭建服务费 260.72 元（物料小计 2607.2 元 × 10%），运输费 300 元（固定）。"
+  },
+  {
+   "name": "报价员：看不到账号与操作记录，参数只读，物料不可编辑，只看到自己的报价",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "评审账号（只读）：可看全部报价与操作记录，不能保存",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "管理员：角色权限表、新增账号",
+   "passed": true,
+   "detail": null
+  },
+  {
+   "name": "无 CSP 拦截、页面错误或外部请求",
+   "passed": true,
+   "detail": null
+  }
+ ],
+ "errors": [],
+ "csp": [],
+ "external": []
+}

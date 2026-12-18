@@ -2,6 +2,7 @@
   "name": "星河创意节 · 虚构报价 Q-027",
   "taxMode": "exclusive",
   "taxRate": "6",
+  "referenceTaxRate": "6",
   "claimedTax": "134.10",
   "claimedTotal": "2369.10",
   "claimedUpper": "零元整",
