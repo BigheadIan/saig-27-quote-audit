@@ -3,9 +3,10 @@ const test=require('node:test'),assert=require('node:assert/strict'),http=requir
 process.env.SAIG27_INSECURE_COOKIE='1';
 const {createApp}=require('../server/app.js'),{seedRaw}=require('../server/seed.js'),E=require('../src/estimate.js');
 const PW={admin:'admin-pass-123',manager:'manager-pass-123',estimator:'estimator-pass-1',judge:'judge-pass-1234'};
-let mockReply=null;const calls=[];
+let mockReply=null,searchReply=null,searchStatus=200;const calls=[];
 const PAGE='<html><head><title>展会地毯报价（模拟页面）</title></head><body><p>拉绒地毯 展会专用 宽4米</p><p>2026-10-02 报价：每平方米 21.50 元，不含税，100㎡起订。</p><p>去年价格 2025-01-05：每平方米 19.00 元。</p><script>var x=1</script></body></html>';
 const fetchImpl=async(url,opt={})=>{calls.push({url,opt});
+ if(String(url).includes('/multimodal-generation/'))return {ok:searchStatus===200,status:searchStatus,json:async()=>searchReply};
  if(String(url).endsWith('/chat/completions'))return {ok:true,status:200,json:async()=>({choices:[{message:{content:typeof mockReply==='function'?mockReply(JSON.parse(opt.body)):mockReply}}]})};
  if(String(url).includes('page.example'))return {status:200,headers:{get:k=>k==='content-type'?'text/html; charset=utf-8':null},arrayBuffer:async()=>Buffer.from(PAGE)};
  return {status:String(url).includes('dead')?404:200,headers:{get:()=>null}};};
@@ -56,21 +57,36 @@ test('quotes: owner sees own, estimator cannot see manager quote, versions recom
  const mq=(await m.call('POST','/quotes',{title:'主管报价',doc:v1.doc})).j;assert.equal((await e.call('GET','/quotes/'+mq.id)).status,403);
  // tampered client result is ignored: server recomputes
  const t=(await e.call('POST','/quotes',{title:'篡改测试',doc:{...v1.doc,claimedTotal:'1'},result:{totals:{total:'1'}}})).j;assert.ok(t.summary.issues>0);assert.equal(t.summary.total,'13218.70');});
-test('AI price reference: rejects undated/old/unsourced items, adoption is manual and logged',async()=>{
+test('AI price reference (search mode): sources come from the search engine, every page is read and verified; adoption is manual and logged',async()=>{
  const m=await login('manager'),e=await login('estimator');const mats=(await m.call('GET','/materials')).j.items;const carpet=mats.find(x=>x.name==='迎宾地毯');
  delete process.env.SAIG27_AI_KEY;assert.equal((await m.call('POST','/materials/'+carpet.id+'/price-refs',{})).status,503);
- Object.assign(process.env,{SAIG27_AI_MODE:'search',SAIG27_AI_BASE_URL:'https://ai.example.invalid/v1',SAIG27_AI_MODEL:'mock-model',SAIG27_AI_KEY:'test-key-not-real',SAIG27_AI_EXTRA:'{"enable_search":true}'});
- mockReply='```json\n'+JSON.stringify({items:[{title:'A',price:'21.5',unit:'元/平方米',date:'2026-10-02',url:'https://shop.example.invalid/a'},{title:'old',price:'19',unit:'元/平方米',date:'2025-06-01',url:'https://x.example.invalid'},{title:'nolink',price:'20',date:'2026-11-01'},{title:'dead',price:'23',unit:'元/平方米',date:'2026-12-01',url:'https://dead.example.invalid/x'}],summary:'区间 21.5–23'})+'\n```';
+ Object.assign(process.env,{SAIG27_AI_MODE:'search',SAIG27_AI_BASE_URL:'https://ai.example.invalid/compatible-mode/v1',SAIG27_AI_MODEL:'mock-model',SAIG27_AI_KEY:'test-key-not-real',SAIG27_AI_EXTRA:'{"enable_thinking":false}'});
+ searchReply={output:{choices:[{message:{content:[{text:'模型自己写的文字不采用 https://fake.example.invalid'}]}}],search_info:{search_results:[
+  {index:1,site_name:'示例',title:'展会地毯报价',url:'https://page.example.invalid/a'},{index:2,title:'重复',url:'https://page.example.invalid/a'},
+  {index:3,title:'失效',url:'https://dead.example.invalid/x'},{index:4,title:'内网',url:'http://internal.example.invalid/x'},{index:5,title:'脚本',url:'javascript:alert(1)'}]}}};
+ mockReply=JSON.stringify({items:[{title:'拉绒地毯',price:'21.50',unit:'元/平方米',date:'2026-10-02',evidence:'2026-10-02 报价：每平方米 21.50 元，不含税，100㎡起订。'},
+  {title:'old',price:'19.00',unit:'元/平方米',date:'2025-01-05',evidence:'去年价格 2025-01-05：每平方米 19.00 元。'},{title:'编造',price:'18',unit:'元/平方米',date:'2026-11-01',evidence:'每平方米 18 元'}],summary:'21.5 元/㎡'});
  assert.equal((await e.call('POST','/materials/'+carpet.id+'/price-refs',{})).status,403);
  const r=(await m.call('POST','/materials/'+carpet.id+'/price-refs',{})).j;
- assert.deepEqual(r.items.map(i=>[i.title,i.link]),[['A','可访问'],['dead','返回 404']]);assert.deepEqual(r.rejected.map(i=>i.reason),['超过一年','缺少可用的来源网址']);
- const sent=JSON.parse(calls.find(c=>String(c.url).endsWith('/chat/completions')).opt.body);assert.equal(sent.enable_search,true);assert.equal(sent.model,'mock-model');
+ assert.equal(r.mode,'search');assert.deepEqual(r.sources.map(s=>s.url),['https://page.example.invalid/a','https://dead.example.invalid/x','http://internal.example.invalid/x']);
+ assert.deepEqual(r.items.map(i=>[i.price,i.url,i.link]),[['21.50','https://page.example.invalid/a','已读取']]);
+ const reasons=r.rejected.map(i=>i.reason).join('|');assert.match(reasons,/超过一年/);assert.match(reasons,/原文中找不到 AI 引用的句子/);assert.match(reasons,/网页无法读取/);assert.match(reasons,/内网/);
+ searchReply={output:{search_info:{search_results:[{title:'无报价',url:'https://page.example.invalid/b'}]}}};mockReply=JSON.stringify({items:[],summary:''});
+ const empty=(await m.call('POST','/materials/'+carpet.id+'/price-refs',{})).j;assert.deepEqual(empty.rejected.map(i=>i.reason),['网页中没有找到该物料的明确报价']);
+ mockReply=JSON.stringify({items:[{title:'拉绒地毯',price:'21.50',unit:'元/平方米',date:'2026-10-02',evidence:'2026-10-02 报价：每平方米 21.50 元，不含税，100㎡起订。'}]});
+ const sent=JSON.parse(calls.find(c=>String(c.url).includes('/multimodal-generation/')).opt.body);
+ assert.equal(calls.find(c=>String(c.url).includes('/multimodal-generation/')).url,'https://ai.example.invalid/api/v1/services/aigc/multimodal-generation/generation');
+ assert.equal(sent.parameters.enable_search,true);assert.equal(sent.parameters.search_options.forced_search,true);assert.equal(sent.model,'mock-model');assert.match(sent.input.messages[0].content[0].text,/迎宾地毯/);
+ assert.ok(!calls.some(c=>String(c.url).includes('fake.example')));
+ assert.equal(JSON.parse(calls.filter(c=>String(c.url).endsWith('/chat/completions')).at(-1).opt.body).enable_thinking,false);
  assert.equal((await m.call('GET','/materials')).j.items.find(x=>x.id===carpet.id).price,'22.8');
+ assert.match((await m.call('GET','/price-refs')).j.find(x=>x.id===r.id).query,/^联网检索：迎宾地毯/);
  assert.equal((await m.call('POST','/price-refs/'+r.id+'/adopt',{price:'21.5'})).j.material.price,'21.5');
  assert.equal((await m.call('POST','/price-refs/'+r.id+'/adopt',{price:'21'})).status,409);
  const h=(await m.call('GET','/materials/'+carpet.id+'/history')).j[0];assert.match(h.reason,/人工确认采纳/);
  const audit=(await m.call('GET','/audit')).j;assert.ok(audit.some(a=>a.action==='ai.adopt'));assert.ok(!JSON.stringify(audit).includes('test-key-not-real'));
- mockReply='not json';assert.equal((await m.call('POST','/materials/'+carpet.id+'/price-refs',{})).status,502);
+ searchReply={output:{search_info:{search_results:[]}}};const none=(await m.call('POST','/materials/'+carpet.id+'/price-refs',{})).j;assert.equal(none.items.length,0);assert.match(none.summary,/没有找到/);
+ searchStatus=500;assert.equal((await m.call('POST','/materials/'+carpet.id+'/price-refs',{})).status,502);searchStatus=200;
  await m.call('PUT','/materials/'+carpet.id,{...carpet,price:'22.8',reason:'还原'});});
 test('admin user management; cannot demote self; disabled user cannot log in',async()=>{
  const a=await login('admin');assert.equal((await a.call('POST','/users',{username:'temp1',display:'临时',role:'estimator',password:'short'})).status,400);

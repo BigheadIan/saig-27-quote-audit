@@ -4,15 +4,19 @@
 // Mode "extract" (default): a manager supplies public quote page links; the server fetches each page (public addresses
 // only), the model extracts prices from the page text, and the server keeps an item only if its price and evidence
 // sentence appear verbatim in that page and its date is within the last 365 days.
-// Mode "search": only for endpoints that really perform web search (SAIG27_AI_MODE=search).
+// Mode "search" (SAIG27_AI_MODE=search): the model's web search supplies the source pages (real URLs from the search
+// engine, not model-written links); every page is then read and verified exactly as in extract mode.
 // Nothing here changes a material price; a manager must adopt a reference explicitly.
 const dns=require('node:dns').promises,net=require('node:net');
+// Long-haul links (e.g. to Beijing endpoints) can exceed Node's 250 ms per-address connect attempt; allow 2 s.
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(2000);
 const E=require('../src/estimate.js');
 function config(){
  const c={base:process.env.SAIG27_AI_BASE_URL||'',model:process.env.SAIG27_AI_MODEL||'',key:process.env.SAIG27_AI_KEY||'',mode:process.env.SAIG27_AI_MODE==='search'?'search':'extract'};
  try{c.extra=process.env.SAIG27_AI_EXTRA?JSON.parse(process.env.SAIG27_AI_EXTRA):{};}catch{c.extra={};}
  c.ready=!!(c.base&&c.model&&c.key);return c;
 }
+const MAX_PAGES=5;
 const err=(status,msg)=>Object.assign(Error(msg),{status});
 // ---- outbound fetch guard (no private, loopback, link-local or internal addresses; ports 80/443 only) ----
 function privateIp(ip){
@@ -77,14 +81,15 @@ function extractPrompt(m,today,page){
 }
 async function extract(m,urls,{fetchImpl=fetch,today=new Date().toISOString().slice(0,10),lookup}={}){
  const c=config();if(!c.ready)throw err(503,'AI 接口未配置');
- const list=[...new Set((urls||[]).map(u=>String(u).trim()).filter(Boolean))].slice(0,5);if(!list.length)throw err(400,'请至少填写一个报价网页网址');
+ const list=[...new Set((urls||[]).map(u=>String(u).trim()).filter(Boolean))].slice(0,MAX_PAGES);if(!list.length)throw err(400,'请至少填写一个报价网页网址');
  const items=[],rejected=[],summaries=[];
- for(const u of list){
-  let page;try{const f=await fetchPage(u,{fetchImpl,lookup});page={...pageText(f.html),url:f.url};}catch(e){rejected.push({title:u,url:u,reason:'网页无法读取：'+e.message});continue;}
-  if(page.text.length<30){rejected.push({title:page.title||u,url:u,reason:'网页没有可读文字（可能需要登录或由脚本生成）'});continue;}
-  let r;try{r=await chat(c,extractPrompt(m,today,page),fetchImpl);}catch(e){if(e.status===503||e.status===429)throw e;rejected.push({title:page.title||u,url:u,reason:e.message});continue;}
+ const per=await Promise.all(list.map(async u=>{const items=[],rejected=[],summaries=[];
+  let page;try{const f=await fetchPage(u,{fetchImpl,lookup});page={...pageText(f.html),url:f.url};}catch(e){rejected.push({title:u,url:u,reason:'网页无法读取：'+e.message});return {items,rejected,summaries};}
+  if(page.text.length<30){rejected.push({title:page.title||u,url:u,reason:'网页没有可读文字（可能需要登录或由脚本生成）'});return {items,rejected,summaries};}
+  let r;try{r=await chat(c,extractPrompt(m,today,page),fetchImpl);}catch(e){if(e.status===503||e.status===429)throw e;rejected.push({title:page.title||u,url:u,reason:e.message});return {items,rejected,summaries};}
   if(r.summary)summaries.push(String(r.summary).slice(0,200));
   const hay=norm(page.text);
+  if(!(Array.isArray(r.items)&&r.items.length))rejected.push({title:page.title||u,url:page.url,reason:'网页中没有找到该物料的明确报价'});
   for(const raw of Array.isArray(r.items)?r.items:[]){
    const it={title:String(raw.title||page.title).slice(0,200),price:cleanPrice(raw.price),unit:String(raw.unit||'').slice(0,20),date:String(raw.date||'').trim(),dateType:raw.dateType==='listing'&&!raw.date?'listing':'published',url:page.url,region:String(raw.region||'').slice(0,40),spec:String(raw.spec||'').slice(0,120),note:String(raw.note||'').slice(0,200),evidence:String(raw.evidence||'').slice(0,200)};
    let reason='';
@@ -95,31 +100,28 @@ async function extract(m,urls,{fetchImpl=fetch,today=new Date().toISOString().sl
    else reason=withinYear(it.date,today);
    (reason?rejected:items).push(reason?{...it,reason}:{...it,link:'已读取'});
   }
- }
+ return {items,rejected,summaries};}));
+ for(const x of per){items.push(...x.items);rejected.push(...x.rejected);summaries.push(...x.summaries);}
  return {model:c.model,mode:'extract',query:m.name,items,rejected,summary:summaries.join(' ').slice(0,300)};
 }
-// ---- search mode (only when the endpoint really searches the web) ----
-function prompt(m,today){
- return ['你是活动物料采购询价助手。请联网检索中国大陆（优先武汉及湖北）近一年内公开可查的报价或成交价，供报价人员参考。',
- '物料：'+m.name+(m.spec?'；规格：'+m.spec:'')+'；计价单位：'+(m.unit==='㎡'?'元/平方米':'元/件')+'。',
- '今天是 '+today+'，只收录发布日期在最近 365 天内、且有可访问来源网址的报价。找不到就返回空数组，不要估算或编造。',
- '只输出 JSON，不要其他文字，格式：{"items":[{"title":"来源标题","price":"数字","unit":"元/平方米 或 元/件","date":"YYYY-MM-DD","url":"https://...","region":"地区","spec":"对应规格","note":"含税/不含税、起订量等条件"}],"summary":"一句话说明价格区间及差异原因"}'].join('\n');
+// ---- search mode: model web search returns the real source list (DashScope native API, search_info.search_results);
+// the server then reads each source page itself and applies the same verbatim/date checks as extract mode ----
+function searchEndpoint(c){return process.env.SAIG27_AI_SEARCH_URL||c.base.replace(/\/+$/,'').replace(/\/compatible-mode\/v1$/,'')+'/api/v1/services/aigc/multimodal-generation/generation';}
+function searchQuery(m,today){return [m.name,m.spec,'活动展会用',m.unit==='㎡'?'每平方米':'每件','价格 报价',today.slice(0,4)].filter(Boolean).join(' ');}
+async function searchSources(c,m,today,fetchImpl){
+ const query=searchQuery(m,today);let res;
+ try{res=await fetchImpl(searchEndpoint(c),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+c.key},body:JSON.stringify({model:c.model,input:{messages:[{role:'user',content:[{text:'请联网搜索并列出相关网页：'+query}]}]},parameters:{result_format:'message',enable_search:true,enable_thinking:false,search_options:{forced_search:true,enable_source:true}}}),signal:AbortSignal.timeout(90000)});}
+ catch{throw err(502,'AI 联网检索连接失败或超时');}
+ if(!res.ok)throw err(res.status===429?429:502,res.status===429?'AI 接口繁忙或额度不足，请稍后再试':'AI 联网检索返回 '+res.status);
+ const data=await res.json().catch(()=>null);const seen=new Set(),sources=[];
+ for(const s of data?.output?.search_info?.search_results||[]){const url=String(s?.url||'').trim();if(!/^https?:\/\/[^\s]+$/i.test(url)||seen.has(url))continue;seen.add(url);sources.push({title:String(s.title||'').slice(0,200),site:String(s.site_name||'').slice(0,60),url});}
+ return {query,sources};
 }
-function validate(items,today){
- const ok=[],bad=[];
- for(const raw of Array.isArray(items)?items:[]){
-  const it={title:String(raw.title||'').slice(0,200),price:String(raw.price??'').trim(),unit:String(raw.unit||'').slice(0,20),date:String(raw.date||'').trim(),url:String(raw.url||'').trim(),region:String(raw.region||'').slice(0,40),spec:String(raw.spec||'').slice(0,120),note:String(raw.note||'').slice(0,200)};
-  let reason='';if(!/^https?:\/\/[^\s]+$/i.test(it.url))reason='缺少可用的来源网址';else reason=withinYear(it.date,today);
-  if(!reason){const p=cleanPrice(it.price);if(!p)reason='价格不是有效数字';else it.price=p;}
-  (reason?bad:ok).push(reason?{...it,reason}:it);
- }
- return {ok,bad};
+async function lookup(m,opts={}){
+ const c=config();if(!c.ready)throw err(503,'AI 接口未配置');const today=opts.today||new Date().toISOString().slice(0,10);
+ const {query,sources}=await searchSources(c,m,today,opts.fetchImpl||fetch);
+ if(!sources.length)return {model:c.model,mode:'search',query,sources:[],items:[],rejected:[],summary:'联网检索没有找到相关网页。'};
+ const r=await extract(m,sources.slice(0,MAX_PAGES).map(s=>s.url),{...opts,today});
+ return {...r,mode:'search',query,sources:sources.slice(0,MAX_PAGES)};
 }
-async function checkLink(url,fetchImpl,lookup){try{await assertPublic(url,lookup);const r=await fetchImpl(url,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(6000)});return r.status<400?'可访问':'返回 '+r.status;}catch{return '无法访问';}}
-async function lookup(m,{fetchImpl=fetch,today=new Date().toISOString().slice(0,10),checkLinks=true,lookup:dnsLookup}={}){
- const c=config();if(!c.ready)throw err(503,'AI 接口未配置');
- const parsed=await chat(c,prompt(m,today),fetchImpl);const {ok,bad}=validate(parsed.items,today);
- if(checkLinks)for(const it of ok)it.link=await checkLink(it.url,fetchImpl,dnsLookup);
- return {model:c.model,mode:'search',query:m.name,items:ok,rejected:bad,summary:String(parsed.summary||'').slice(0,300)};
-}
-module.exports={config,lookup,extract,validate,extractJson,prompt,pageText,privateIp,assertPublic};
+module.exports={config,lookup,extract,extractJson,pageText,privateIp,assertPublic,searchEndpoint};
