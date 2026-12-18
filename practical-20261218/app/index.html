@@ -89,7 +89,7 @@ const api={fixed,round,money,upper,normalizeUpper,audit};if(typeof module!=='und
 </script><script>(function(root){
 'use strict';
 const Core=typeof module!=='undefined'?require('./core.js'):root.QuoteCore;
-const FORMAT='saig27-quote',VERSION=1,KEY='saig27.practical.v1.draft',MAX_BYTES=1000000;
+const FORMAT='saig27-quote',VERSION=1,KEY='saig:jiangan-fengniao:material-quote-audit:v1:draft',MAX_BYTES=1000000;
 const F={prices:['material','unit','price'],points:['id','material','width','height','qty'],items:['pointId','material','unit','width','height','qty','price','claimedAmount']};
 function blank(){return {name:'未命名报价',taxMode:'exclusive',taxRate:'',claimedTax:'',claimedTotal:'',claimedUpper:'',prices:[],points:[],items:[]};}
 function string(v,key){if(v==null)return '';if(!['string','number'].includes(typeof v)||typeof v==='number'&&!Number.isFinite(v))throw Error(key+' 必须是文字或有限数值');const s=String(v).trim();if(s.length>200)throw Error(key+' 不得超过200字');return s;}
