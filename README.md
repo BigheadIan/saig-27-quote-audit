@@ -4,10 +4,22 @@
 
 ## 在线使用
 
-- 工作台（需登录）：https://saig.timux.cn/jiangan-fengniao/material-quote-audit/app/
-- 自动演示（免登录）：https://saig.timux.cn/jiangan-fengniao/material-quote-audit/demo/
+- 工作台（需登录）：https://jiangan-fengniao.timux.cn/jiangan-fengniao/material-quote-audit/app/
+- 自动演示（免登录）：https://jiangan-fengniao.timux.cn/jiangan-fengniao/material-quote-audit/demo/
+- 同一服务也可从 https://saig.timux.cn/jiangan-fengniao/material-quote-audit/app/ 访问。
+- 本工具也是蜂鸟创意活动执行一体化平台（#26–#29）的报价模块，#26 方案智能体生成的报价单直接由本工具核算：https://github.com/BigheadIan/jiangan-fengniao
 
 评审账号为只读角色，可查看全部报价与版本、导出 Excel、查看操作记录。账号随参赛资料另行提供。
+
+## 验收标准对照
+
+| 验收标准 | 本工具怎么做到 |
+|---|---|
+| 合计和税点算对（35） | 面积、数量、单价、税额、合计用十进制精确计算（逐行到分），支持未税另加税与含税拆税两种计税方式；结果由服务器重算。 |
+| 大小写金额一致（20） | 按重算金额生成人民币大写，与报价单填写的大写比对；不一致时指出原填大写实际表示的金额，并检查大写与小写合计是否一致。 |
+| 导师现场改出 5 处错漏，能找出 ≥4 处（25） | 尺寸、数量、单价、税点、合计、大写、漏项、重复点位逐项核对；自动化测试同时注入 5 处错误，5/5 检出（`tests/legacy-core.test.cjs`、`tests/browser.cjs`）。 |
+| 说明完整（20） | 本 README、页面内说明、可打印核对报告。 |
+| 红线：历史报价单不外传 | 仓库与在线演示只使用自拟示例报价单和价格表；真实历史报价不进仓库、不进演示资料、不发送给 AI。 |
 
 ## 功能
 
@@ -24,6 +36,17 @@
 - **报价核对**：面积、数量、单价、税额、合计用十进制精确计算（逐行到分），核对大写金额、漏项、多出或重复点位，并核验税点是否与约定一致。可导入 .xlsx／.csv，导出 Excel、CSV、可打印报告。
 - **AI 价格参考**：报价主管对任一物料发起检索，由通义千问联网搜索相关报价网页（也可自行填写网址）；服务器逐一读取原网页，由大模型摘出物料报价。只保留价格和原句都能在原网页中找到、且日期在一年内的结果；参考价不会自动改动单价，须人工确认采纳。服务器不会访问内网地址。
 - **操作记录**：登录、改参数、改物料、保存报价、AI 检索与采纳都有记录。
+
+## 前后端与请求链路
+
+浏览器页面（`src/console.js`）只调用 `/jiangan-fengniao/material-quote-audit/api/*`，由 `server/app.js` 校验登录、角色和 CSRF 后读写 SQLite（`server/db.js`）；前端不直连数据库，也不持有 AI 密钥。核算引擎 `src/core.js`、`src/estimate.js` 前后端共用，保存时以服务器重算结果为准。
+
+## AI 使用与引用声明
+
+- **产品中使用的模型**：通义千问（阿里云百炼，qwen3.8-flash 联网检索）——仅用于“AI 价格参考”：检索公开报价网页并摘出报价。服务器会逐一读取原网页核对价格与原句，只保留一年内、带来源网址的结果；参考价必须由报价主管人工采纳才会改单价。
+- **不由 AI 决定的内容**：合计、税额、大写金额、漏项核对全部由程序计算；历史报价、账号密码不发送给 AI。
+- **AI 辅助开发声明**：本项目的需求分析、代码编写、测试与文档在团队指导下使用 AI 编程助手（Anthropic Claude Code、OpenAI Codex）完成，所有改动经过人工确认，并通过自动化测试与线上实测后发布。
+- **参考**：人民币大写金额写法参考《会计基础工作规范》第五十二条；Excel 读写按 Office Open XML（ECMA-376）格式实现，无第三方依赖。
 
 ## 资料说明
 
